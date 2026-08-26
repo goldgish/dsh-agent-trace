@@ -1,0 +1,716 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>dsh-plugin-mindmap · 节点图演示</title>
+  <link rel="stylesheet" href="https://unpkg.com/reactflow@11.11.4/dist/style.css">
+  <style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; height: 100%; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: #fafafa;
+      color: #222;
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+    }
+    .header {
+      padding: 12px 20px;
+      background: white;
+      border-bottom: 1px solid #e0e0e0;
+      flex-shrink: 0;
+    }
+    .header h1 { font-size: 16px; margin: 0 0 4px; }
+    .header h1 small { font-size: 12px; font-weight: 400; color: #888; }
+    .header .legend {
+      font-size: 12px;
+      color: #555;
+      margin-bottom: 8px;
+      line-height: 1.5;
+    }
+    .controls {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    button {
+      padding: 6px 12px;
+      background: #4a90e2;
+      color: white;
+      border: none;
+      border-radius: 4px;
+      cursor: pointer;
+      font-size: 12px;
+    }
+    button:hover:not(:disabled) { background: #3a7bc8; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    button.secondary { background: #f0f0f0; color: #333; }
+    button.secondary:hover { background: #e0e0e0; }
+    #status { font-size: 12px; color: #555; margin-left: 8px; min-width: 240px; }
+    .loading-msg {
+      position: absolute;
+      top: 50%; left: 50%;
+      transform: translate(-50%, -50%);
+      font-size: 14px;
+      color: #888;
+      text-align: center;
+    }
+    .loading-msg .spinner {
+      display: inline-block;
+      width: 20px; height: 20px;
+      border: 2px solid #ddd;
+      border-top-color: #4a90e2;
+      border-radius: 50%;
+      animation: spin 0.8s linear infinite;
+      margin-bottom: 8px;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    /* react-flow node styles */
+    .rf-node {
+      padding: 8px 12px;
+      border-radius: 6px;
+      font-size: 12px;
+      background: white;
+      border: 2px solid #ccc;
+      min-width: 160px;
+      max-width: 240px;
+      cursor: pointer;
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+    .rf-node:hover { box-shadow: 0 2px 6px rgba(0,0,0,0.15); }
+    .rf-node__title {
+      font-weight: 600;
+      margin-bottom: 4px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+    .rf-node__meta { font-size: 10px; font-weight: 400; color: #888; }
+    .rf-node__body {
+      color: #555;
+      max-height: 80px;
+      overflow: hidden;
+      font-size: 11px;
+      line-height: 1.4;
+      word-break: break-word;
+    }
+    .rf-node--turn { border-color: #2ecc71; background: #eafaf1; border-radius: 50px; min-width: 80px; text-align: center; }
+    .rf-node--step { border-color: #3498db; background: #ebf5fb; }
+    .rf-node--step.running { border-color: #f39c12; background: #fef9e7; }
+    .rf-node--reasoning { border-color: #9b59b6; background: #f4ecf7; }
+    .rf-node--tool-call { border-color: #3498db; background: #ebf5fb; }
+    .rf-node--tool-result.ok { border-color: #27ae60; background: #eafaf1; }
+    .rf-node--tool-result.err { border-color: #e74c3c; background: #fdedec; }
+    .rf-node--text { border-color: #1abc9c; background: #e8f8f5; }
+    .rf-node__badge {
+      display: inline-block;
+      padding: 1px 6px;
+      border-radius: 3px;
+      font-size: 9px;
+      font-weight: 600;
+      text-transform: uppercase;
+    }
+    .rf-node__badge.running { background: #f39c12; color: white; }
+    .rf-node__badge.completed { background: #27ae60; color: white; }
+    .rf-node__badge.failed { background: #e74c3c; color: white; }
+    .rf-hint {
+      position: absolute;
+      bottom: 12px; left: 12px;
+      font-size: 11px;
+      color: #888;
+      background: rgba(255,255,255,0.9);
+      padding: 6px 10px;
+      border-radius: 4px;
+      border: 1px solid #e0e0e0;
+      pointer-events: none;
+      z-index: 5;
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <h1>dsh-plugin-mindmap · 节点图视图 <small>— agent 执行链路可视化(支持 fan-out / fan-in 分支)</small></h1>
+    <div class="legend">
+      把模型的 reasoning / tool calls / 可见回复画成有向图。默认每个 step 是一个卡片(粗粒度),<b>点击 step 卡片展开成子图</b>(reasoning → 并行 tool calls → results → text)。同 step 内多个 tool calls 是分支并行,不是线性序列。
+    </div>
+    <div class="controls">
+      <button onclick="window.demo.loadComplete()">▶ 加载完整 turn</button>
+      <button onclick="window.demo.startStream()">⏩ 模拟流式</button>
+      <button class="secondary" onclick="window.demo.reset()">⟲ 重置</button>
+      <button class="secondary" onclick="window.demo.expandAll()">⊕ 全部展开</button>
+      <button class="secondary" onclick="window.demo.collapseAll()">⊖ 全部收起</button>
+      <span id="status"></span>
+    </div>
+  </div>
+  <div id="root" style="flex: 1; position: relative; overflow: hidden;">
+    <div class="loading-msg" id="loading">
+      <div class="spinner"></div>
+      <div>正在加载 react-flow + dagre(CDN)...</div>
+    </div>
+  </div>
+  <div class="rf-hint">点击 step 卡片可展开/收起子图 · 滚轮缩放 · 拖拽平移</div>
+
+  <script type="importmap">
+  {
+    "imports": {
+      "react": "https://esm.sh/react@18.3.1",
+      "react/jsx-runtime": "https://esm.sh/react@18.3.1/jsx-runtime",
+      "react-dom": "https://esm.sh/react-dom@18.3.1",
+      "react-dom/client": "https://esm.sh/react-dom@18.3.1/client",
+      "reactflow": "https://esm.sh/reactflow@11.11.4?deps=react@18.3.1,react-dom@18.3.1",
+      "dagre": "https://esm.sh/dagre@0.8.5"
+    }
+  }
+  </script>
+  <script type="module">
+    // 加载所有依赖
+    const React = (await import('react')).default;
+    const { useEffect, useState, useMemo, useCallback } = await import('react');
+    const { createRoot } = await import('react-dom/client');
+    const RF = await import('reactflow');
+    const ReactFlow = RF.default;
+    const { Background, Controls, MiniMap, MarkerType } = RF;
+    const dagre = (await import('dagre')).default;
+
+    document.getElementById('loading').remove();
+
+    /* ========================================================================= */
+    /* Mock turn — 模拟一个"用 dsh 写插件"的完整 turn                              */
+    /* ========================================================================= */
+    const mockTurn = {
+      turn: 1,
+      status: 'completed',
+      steps: [
+        {
+          turn: 1, step: 1, status: 'completed',
+          reasoning: `用户问"如何用 dsh 创建一个插件,把 reasoning 和 tool calls 可视化成节点图"。
+我需要先理解 dsh 的插件架构。
+dsh 是基于 Cordis 框架的"一切皆插件"设计。
+Web UI 通过 ConversationNode 注入自定义渲染器。
+reasoning 走 assistant/chunk 事件的 reasoning-delta。
+tool calls 走 tool-call-delta 增量和 tool/call 完整事件。
+我打算注册一个 kind='node-graph-turn' 的 ConversationNode。
+target='chat' 把卡片挂在对话流末尾。`,
+          text: `我来帮你设计一个 deepseek-harness 插件。先看一下现有客户端插件模板。`,
+          toolCalls: [
+            { callId: 'call_001', name: 'read_file', argsRaw: '{"path": "packages/client/ui-deliverables/src/client/index.ts"}',
+              result: 'export const inject = [...]\nexport function apply(ctx) {...}\n// (省略 80 行)',
+              status: 'completed' }
+          ]
+        },
+        {
+          turn: 1, step: 2, status: 'completed',
+          reasoning: `读了 ui-deliverables 模板,我理解了客户端 Cordis plugin 的结构。
+ConversationNodeDefinition 包含 match/start/update/buildViewNode。
+reasoning-delta 需要追加到 step.reasoning 字符串。
+接下来写核心代码。注意这一步我会并行调用两个 write_file。`,
+          text: `现在我有了清晰的实现路径,开始创建插件文件。`,
+          toolCalls: [
+            { callId: 'call_002', name: 'write_file', argsRaw: '{"path": "src/client/node-graph-node.ts"}',
+              result: 'File written: src/client/node-graph-node.ts (365 lines)',
+              status: 'completed' },
+            { callId: 'call_003', name: 'write_file', argsRaw: '{"path": "src/client/graph-builder.ts"}',
+              result: 'File written: src/client/graph-builder.ts (98 lines)',
+              status: 'completed' }
+          ]
+        },
+        {
+          turn: 1, step: 3, status: 'completed',
+          reasoning: `核心代码已写完。graph-builder 负责把 state 转 react-flow 节点和边。
+node-graph-view.tsx 用 react-flow 渲染可拖拽缩放的节点图。
+最后写 client/index.ts 把所有部分串起来。
+完成!`,
+          text: `插件完成。运行 \`dsh web --patch cordis.yml\` 即可加载,每个 turn 结束后会出现一张节点图卡片。`,
+          toolCalls: [
+            { callId: 'call_004', name: 'write_file', argsRaw: '{"path": "src/client/index.ts"}',
+              result: 'File written: src/client/index.ts (57 lines)',
+              status: 'completed' },
+            { callId: 'call_005', name: 'write_file', argsRaw: '{"path": "README.md"}',
+              result: 'File written: README.md',
+              status: 'completed' }
+          ]
+        }
+      ]
+    };
+
+    /* ========================================================================= */
+    /* 工具函数与节点组件                                                          */
+    /* ========================================================================= */
+    function truncate(text, max) {
+      const c = String(text || '').replace(/\s+/g, ' ').trim();
+      return c.length <= max ? c : c.slice(0, max) + '…';
+    }
+
+    function Badge({ status }) {
+      const map = { running: 'running', completed: 'completed', failed: 'failed', pending: 'running' };
+      const cls = map[status] || 'pending';
+      return React.createElement('span', { className: `rf-node__badge ${cls}` }, status);
+    }
+
+    function StepNode({ data }) {
+      const reasoningPreview = data.reasoning ? truncate(data.reasoning, 80) : '(暂无思考过程)';
+      const toolCount = data.toolCalls.length;
+      return React.createElement('div', { className: `rf-node rf-node--step ${data.status === 'running' ? 'running' : ''}` },
+        React.createElement('div', { className: 'rf-node__title' },
+          React.createElement('span', null, `Step ${data.step}`),
+          React.createElement(Badge, { status: data.status })
+        ),
+        React.createElement('div', { className: 'rf-node__meta' },
+          `${toolCount} tool call${toolCount === 1 ? '' : 's'} · 点击展开`
+        ),
+        React.createElement('div', { className: 'rf-node__body' }, reasoningPreview)
+      );
+    }
+
+    function TurnNode({ data }) {
+      return React.createElement('div', { className: 'rf-node rf-node--turn' },
+        React.createElement('div', { className: 'rf-node__title' },
+          React.createElement('span', null, `Turn ${data.turn}`),
+          React.createElement(Badge, { status: data.status })
+        )
+      );
+    }
+
+    function ReasoningNode({ data }) {
+      return React.createElement('div', { className: 'rf-node rf-node--reasoning' },
+        React.createElement('div', { className: 'rf-node__title' },
+          React.createElement('span', null, '💭 Reasoning'),
+          React.createElement('span', { className: 'rf-node__meta' }, `Step ${data.step}`)
+        ),
+        React.createElement('div', { className: 'rf-node__body' }, truncate(data.text, 200))
+      );
+    }
+
+    function ToolCallNode({ data }) {
+      return React.createElement('div', { className: 'rf-node rf-node--tool-call' },
+        React.createElement('div', { className: 'rf-node__title' },
+          React.createElement('span', null, `🔧 ${data.name}`),
+          React.createElement(Badge, { status: data.status })
+        ),
+        React.createElement('div', { className: 'rf-node__meta' }, truncate(data.callId, 16)),
+        React.createElement('div', { className: 'rf-node__body' }, truncate(data.argsRaw, 120))
+      );
+    }
+
+    function ToolResultNode({ data }) {
+      const isError = !!data.error;
+      const body = isError ? `${data.error.name}: ${data.error.code}` : truncate(data.result || '(无内容)', 120);
+      return React.createElement('div', { className: `rf-node rf-node--tool-result ${isError ? 'err' : 'ok'}` },
+        React.createElement('div', { className: 'rf-node__title' },
+          React.createElement('span', null, isError ? '✗ Error' : '✓ Result'),
+          React.createElement('span', { className: 'rf-node__meta' }, truncate(data.callId, 16))
+        ),
+        React.createElement('div', { className: 'rf-node__body' }, body)
+      );
+    }
+
+    function TextNode({ data }) {
+      return React.createElement('div', { className: 'rf-node rf-node--text' },
+        React.createElement('div', { className: 'rf-node__title' },
+          React.createElement('span', null, '📝 Response')
+        ),
+        React.createElement('div', { className: 'rf-node__body' }, truncate(data.text, 160))
+      );
+    }
+
+    const nodeTypes = {
+      turn: TurnNode,
+      step: StepNode,
+      reasoning: ReasoningNode,
+      'tool-call': ToolCallNode,
+      'tool-result': ToolResultNode,
+      text: TextNode,
+    };
+
+    /* ========================================================================= */
+    /* 图构建器:turn state -> react-flow nodes & edges                           */
+    /* ========================================================================= */
+
+    function buildFullGraph(turn) {
+      const nodes = [];
+      const edges = [];
+
+      nodes.push({
+        id: 'turn', type: 'turn',
+        data: { turn: turn.turn, status: turn.status },
+        position: { x: 0, y: 0 },
+      });
+
+      let prevLastId = 'turn';
+
+      turn.steps.forEach((step) => {
+        const stepNodes = [];
+        const stepEdges = [];
+
+        const reasoningId = `step-${step.step}-reasoning`;
+        stepNodes.push({
+          id: reasoningId, type: 'reasoning',
+          data: { step: step.step, text: step.reasoning },
+          position: { x: 0, y: 0 },
+        });
+        const stepEntry = reasoningId;
+
+        const toolCallIds = [];
+        step.toolCalls.forEach((tc, i) => {
+          const callId = `step-${step.step}-call-${i}`;
+          toolCallIds.push({ callId, resultId: `step-${step.step}-result-${i}`, tc });
+          stepNodes.push({
+            id: callId, type: 'tool-call',
+            data: { name: tc.name, callId: tc.callId, argsRaw: tc.argsRaw, status: tc.status },
+            position: { x: 0, y: 0 },
+          });
+        });
+
+        toolCallIds.forEach(({ callId, resultId, tc }) => {
+          stepNodes.push({
+            id: resultId, type: 'tool-result',
+            data: { callId: tc.callId, result: tc.result, error: tc.error, status: tc.status },
+            position: { x: 0, y: 0 },
+          });
+        });
+
+        let stepExit = reasoningId;
+        const hasText = step.text && step.text.trim().length > 0;
+        if (hasText) {
+          const textId = `step-${step.step}-text`;
+          stepNodes.push({
+            id: textId, type: 'text',
+            data: { text: step.text },
+            position: { x: 0, y: 0 },
+          });
+          stepExit = textId;
+        } else if (toolCallIds.length > 0) {
+          stepExit = toolCallIds[toolCallIds.length - 1].resultId;
+        }
+
+        // step 内部的边
+        if (toolCallIds.length > 0) {
+          toolCallIds.forEach(({ callId, resultId, tc }) => {
+            stepEdges.push({ id: `e-${reasoningId}-${callId}`, source: reasoningId, target: callId, animated: tc.status === 'running' });
+            stepEdges.push({ id: `e-${callId}-${resultId}`, source: callId, target: resultId, animated: tc.status === 'running' });
+          });
+          if (hasText) {
+            toolCallIds.forEach(({ resultId }) => {
+              stepEdges.push({ id: `e-${resultId}-${stepExit}`, source: resultId, target: stepExit });
+            });
+          }
+        } else if (hasText) {
+          stepEdges.push({ id: `e-${reasoningId}-${stepExit}`, source: reasoningId, target: stepExit });
+        }
+
+        // 串联上一个 step 的最后节点 → 本 step 入口
+        stepEdges.unshift({ id: `e-${prevLastId}-${stepEntry}`, source: prevLastId, target: stepEntry, animated: step.status === 'running' });
+
+        nodes.push(...stepNodes);
+        edges.push(...stepEdges);
+        prevLastId = stepExit;
+      });
+
+      return { nodes, edges };
+    }
+
+    function mapToStepCard(nodeId) {
+      const m = nodeId.match(/^step-(\d+)-(reasoning|call|result|text)/);
+      return m ? `step-${m[1]}` : nodeId;
+    }
+
+    function applyCollapse(nodes, edges, expandedSteps, turn) {
+      const collapsedSteps = new Set(turn.steps.map(s => s.step).filter(n => !expandedSteps.has(n)));
+      if (collapsedSteps.size === 0) return { nodes, edges };
+
+      const hiddenIds = new Set();
+      collapsedSteps.forEach(stepNum => {
+        hiddenIds.add(`step-${stepNum}-reasoning`);
+        hiddenIds.add(`step-${stepNum}-text`);
+        const step = turn.steps.find(s => s.step === stepNum);
+        if (step) {
+          step.toolCalls.forEach((_, i) => {
+            hiddenIds.add(`step-${stepNum}-call-${i}`);
+            hiddenIds.add(`step-${stepNum}-result-${i}`);
+          });
+        }
+      });
+
+      const filteredNodes = nodes.filter(n => !hiddenIds.has(n.id));
+
+      turn.steps.forEach(step => {
+        if (collapsedSteps.has(step.step)) {
+          filteredNodes.push({
+            id: `step-${step.step}`, type: 'step',
+            data: {
+              step: step.step, status: step.status,
+              reasoning: step.reasoning, toolCalls: step.toolCalls,
+            },
+            position: { x: 0, y: 0 },
+          });
+        }
+      });
+
+      const newEdges = [];
+      const seen = new Set();
+      edges.forEach(e => {
+        const sIn = hiddenIds.has(e.source);
+        const tIn = hiddenIds.has(e.target);
+        if (!sIn && !tIn) {
+          newEdges.push(e);
+          return;
+        }
+        const newSource = sIn ? mapToStepCard(e.source) : e.source;
+        const newTarget = tIn ? mapToStepCard(e.target) : e.target;
+        if (newSource === newTarget) return; // 同 step 内部的边被吞掉
+        const key = `${newSource}->${newTarget}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        newEdges.push({ id: `e-${newSource}-${newTarget}`, source: newSource, target: newTarget, animated: e.animated });
+      });
+
+      return { nodes: filteredNodes, edges: newEdges };
+    }
+
+    /* ========================================================================= */
+    /* dagre 自动布局                                                              */
+    /* ========================================================================= */
+    function layoutWithDagre(nodes, edges) {
+      const g = new dagre.graphlib.Graph();
+      g.setGraph({ rankdir: 'LR', ranksep: 80, nodesep: 40, marginx: 40, marginy: 40 });
+      g.setDefaultEdgeLabel(() => ({}));
+
+      const sizeMap = {
+        turn: [100, 50],
+        step: [200, 90],
+        reasoning: [220, 120],
+        'tool-call': [220, 100],
+        'tool-result': [220, 100],
+        text: [220, 100],
+      };
+      const defaultSize = [200, 60];
+
+      nodes.forEach(n => {
+        const [w, h] = sizeMap[n.type] || defaultSize;
+        g.setNode(n.id, { width: w, height: h });
+      });
+      edges.forEach(e => g.setEdge(e.source, e.target));
+      dagre.layout(g);
+
+      return nodes.map(n => {
+        const pos = g.node(n.id);
+        if (!pos) return n;
+        return { ...n, position: { x: pos.x - pos.width / 2, y: pos.y - pos.height / 2 } };
+      });
+    }
+
+    /* ========================================================================= */
+    /* 简单的 store(让外部 demo 控制函数能注入状态到 React App)                  */
+    /* ========================================================================= */
+    const store = {
+      turn: null,
+      expanded: new Set(),
+      listeners: [],
+      set(turn, expanded) {
+        this.turn = turn;
+        if (expanded) this.expanded = expanded;
+        this.emit();
+      },
+      setExpanded(expanded) {
+        this.expanded = expanded;
+        this.emit();
+      },
+      emit() {
+        this.listeners.forEach(l => l(this.turn, this.expanded));
+      },
+    };
+
+    /* ========================================================================= */
+    /* 主组件                                                                     */
+    /* ========================================================================= */
+    function App() {
+      const [state, setState] = useState({ turn: store.turn, expanded: store.expanded });
+
+      useEffect(() => {
+        const listener = (turn, expanded) => setState({ turn, expanded });
+        store.listeners.push(listener);
+        return () => {
+          store.listeners = store.listeners.filter(l => l !== listener);
+        };
+      }, []);
+
+      const { turn, expanded } = state;
+
+      const { nodes, edges } = useMemo(() => {
+        if (!turn) return { nodes: [], edges: [] };
+        const full = buildFullGraph(turn);
+        const collapsed = applyCollapse(full.nodes, full.edges, expanded, turn);
+        const layouted = layoutWithDagre(collapsed.nodes, collapsed.edges);
+        return { nodes: layouted, edges: collapsed.edges };
+      }, [turn, expanded]);
+
+      const onNodeClick = useCallback((evt, node) => {
+        if (node.type === 'step') {
+          const next = new Set(store.expanded);
+          if (next.has(node.data.step)) next.delete(node.data.step);
+          else next.add(node.data.step);
+          store.setExpanded(next);
+        }
+      }, []);
+
+      const defaultEdgeOptions = {
+        type: 'smoothstep',
+        markerEnd: { type: MarkerType.ArrowClosed, color: '#888' },
+        style: { stroke: '#888', strokeWidth: 1.5 },
+      };
+
+      const miniMapColor = (n) => {
+        if (n.type === 'turn') return '#2ecc71';
+        if (n.type === 'step') return '#3498db';
+        if (n.type === 'reasoning') return '#9b59b6';
+        if (n.type === 'tool-call') return '#3498db';
+        if (n.type === 'tool-result') return '#27ae60';
+        if (n.type === 'text') return '#1abc9c';
+        return '#ccc';
+      };
+
+      return React.createElement(ReactFlow, {
+        nodes, edges, nodeTypes, onNodeClick, defaultEdgeOptions,
+        fitView: true,
+        fitViewOptions: { padding: 0.15, maxZoom: 1.5 },
+        minZoom: 0.2, maxZoom: 3,
+      },
+        React.createElement(Background, { color: '#e8e8e8', gap: 20 }),
+        React.createElement(Controls, null),
+        React.createElement(MiniMap, { nodeStrokeColor: '#888', nodeColor: miniMapColor })
+      );
+    }
+
+    const root = createRoot(document.getElementById('root'));
+    root.render(React.createElement(App));
+
+    /* ========================================================================= */
+    /* demo 控制函数                                                              */
+    /* ========================================================================= */
+    let appTurn = null;
+    let streamCancelled = false;
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+    window.demo = {
+      loadComplete() {
+        appTurn = JSON.parse(JSON.stringify(mockTurn));
+        store.set(appTurn, new Set());
+        setStatus(`✓ 完整 turn 已加载: ${mockTurn.steps.length} step · ${mockTurn.steps.reduce((n,s)=>n+s.toolCalls.length,0)} tool calls · 点击 step 卡片展开`);
+      },
+
+      reset() {
+        streamCancelled = true;
+        appTurn = null;
+        store.set(null, new Set());
+        setStatus('');
+      },
+
+      expandAll() {
+        if (!appTurn) return;
+        const all = new Set(appTurn.steps.map(s => s.step));
+        store.setExpanded(all);
+        setStatus(`⊕ 全部展开(${all.size} step 子图)`);
+      },
+
+      collapseAll() {
+        if (!appTurn) return;
+        store.setExpanded(new Set());
+        setStatus(`⊖ 全部收起(粗粒度视图)`);
+      },
+
+      async startStream() {
+        streamCancelled = false;
+
+        let current = { turn: 1, steps: [], status: 'running' };
+        store.set(current, new Set());
+        setStatus('▶ turn/start — 开始 turn');
+        await sleep(500);
+        if (streamCancelled) return;
+
+        for (let sIdx = 0; sIdx < mockTurn.steps.length; sIdx++) {
+          const mockStep = mockTurn.steps[sIdx];
+          const step = { ...mockStep, reasoning: '', text: '', toolCalls: [], status: 'running' };
+          current = { ...current, steps: [...current.steps, step] };
+          store.set(current, new Set());
+          setStatus(`▶ step/start #${mockStep.step}`);
+          await sleep(400);
+          if (streamCancelled) return;
+
+          setStatus(`▶ assistant/chunk (reasoning-delta 流式)...`);
+          const lines = mockStep.reasoning.split('\n');
+          for (let i = 0; i <= lines.length; i++) {
+            if (streamCancelled) return;
+            const reasoning = lines.slice(0, i).join('\n');
+            const newSteps = [...current.steps];
+            newSteps[sIdx] = { ...newSteps[sIdx], reasoning };
+            current = { ...current, steps: newSteps };
+            store.set(current, new Set());
+            await sleep(150);
+          }
+          await sleep(200);
+          if (streamCancelled) return;
+
+          for (let tcIdx = 0; tcIdx < mockStep.toolCalls.length; tcIdx++) {
+            setStatus(`▶ tool/call #${tcIdx + 1} (${mockStep.toolCalls[tcIdx].name})...`);
+            const tc = mockStep.toolCalls[tcIdx];
+            const newSteps = [...current.steps];
+            newSteps[sIdx] = {
+              ...newSteps[sIdx],
+              toolCalls: [...newSteps[sIdx].toolCalls, { ...tc, status: 'running', result: undefined }],
+            };
+            current = { ...current, steps: newSteps };
+            store.set(current, new Set());
+            await sleep(500);
+            if (streamCancelled) return;
+          }
+
+          setStatus(`▶ tool/result × ${mockStep.toolCalls.length}`);
+          await sleep(400);
+          const newSteps = [...current.steps];
+          newSteps[sIdx] = { ...newSteps[sIdx], toolCalls: mockStep.toolCalls.map(tc => ({ ...tc })) };
+          current = { ...current, steps: newSteps };
+          store.set(current, new Set());
+
+          if (mockStep.text) {
+            setStatus(`▶ assistant/chunk (text-delta 流式)...`);
+            const text = mockStep.text;
+            for (let i = 1; i <= text.length; i += 8) {
+              if (streamCancelled) return;
+              const newSteps2 = [...current.steps];
+              newSteps2[sIdx] = { ...newSteps2[sIdx], text: text.slice(0, i) };
+              current = { ...current, steps: newSteps2 };
+              store.set(current, new Set());
+              await sleep(25);
+            }
+          }
+
+          setStatus(`▶ step/end #${mockStep.step}`);
+          const newSteps3 = [...current.steps];
+          newSteps3[sIdx] = { ...newSteps3[sIdx], status: 'completed' };
+          current = { ...current, steps: newSteps3 };
+          store.set(current, new Set());
+          await sleep(300);
+          if (streamCancelled) return;
+        }
+
+        setStatus(`✓ turn/end — 完成 · ${current.steps.length} step · ${current.steps.reduce((n,s)=>n+s.toolCalls.length,0)} tool calls · 点击 step 卡片展开看子图`);
+        current = { ...current, status: 'completed' };
+        store.set(current, new Set());
+        appTurn = current;
+      },
+    };
+
+    function setStatus(s) {
+      const el = document.getElementById('status');
+      if (el) el.textContent = s;
+    }
+
+    setStatus('✓ react-flow + dagre 已就绪,可以开始演示');
+  </script>
+</body>
+</html>
