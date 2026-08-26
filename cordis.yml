@@ -1,0 +1,10 @@
+# dsh-agent-trace — opt-in Web overlay.
+#
+# Mounts the Agent Trace plugin into the default Web composition. Activate with:
+#
+#     dsh web --patch ./cordis.yml
+#
+# The owner observes only roots published after this overlay loads.
+- insert:
+    - id: dsh-agent-trace
+      name: 'dsh-agent-trace'
