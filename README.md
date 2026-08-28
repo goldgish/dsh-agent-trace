@@ -48,6 +48,7 @@ deepseek-harness records all of these as **durable session events**. This plugin
 - Click a Step card → expand into its sub-graph (reasoning → parallel tool calls → results → response)
 - Scroll to zoom, drag to pan, MiniMap for navigation
 - Streaming: nodes appear one-by-one as events arrive; fan-out is visible the moment parallel tool calls land
+- Parallel results all fan in to the following step, including tool-only steps with no response text
 - `JSON` button exports the current graph
 
 ### Architecture
@@ -186,6 +187,7 @@ deepseek-harness 把这些都作为**持久化 session 事件**记入日志。�
 - 点击 Step 卡片 → 展开成子图(reasoning → 并行 tool calls → results → response)
 - 滚轮缩放、拖拽平移、MiniMap 导航
 - 流式:节点按事件到达顺序逐个出现,fan-out 在并行 tool calls 落地的瞬间可见
+- 并行结果会全部汇入下一步,包括没有回复文本的纯工具调用 step
 - `JSON` 按钮导出当前图
 
 ### 安装

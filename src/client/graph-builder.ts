@@ -59,7 +59,7 @@ export interface TraceGraph {
  *   step[k].reasoning → step[k].tool-call[i]      (并行 fan-out)
  *   step[k].tool-call[i] → step[k].tool-result[i]
  *   step[k].tool-result[*] → step[k].text          (fan-in)
- *   step[k].text(或最后 result)→ step[k+1].reasoning
+ *   step[k].text(或全部 result)→ step[k+1].reasoning
  */
 export function buildFullGraph(turn: TraceTurnState): TraceGraph {
   const nodes: TraceFlowNode[] = []
@@ -71,7 +71,7 @@ export function buildFullGraph(turn: TraceTurnState): TraceGraph {
     position: { x: 0, y: 0 },
   })
 
-  let prevLastId = 'turn'
+  let previousExitIds = ['turn']
 
   turn.steps.forEach((step) => {
     const stepNodes: TraceFlowNode[] = []
@@ -97,7 +97,7 @@ export function buildFullGraph(turn: TraceTurnState): TraceGraph {
       })
     })
 
-    toolCallIds.forEach(({ callId, resultId, tc }) => {
+    toolCallIds.forEach(({ resultId, tc }) => {
       stepNodes.push({
         id: resultId, type: 'tool-result',
         data: { kind: 'tool-result', callId: tc.callId, result: tc.result, error: tc.error, status: tc.status },
@@ -105,7 +105,7 @@ export function buildFullGraph(turn: TraceTurnState): TraceGraph {
       })
     })
 
-    let stepExit = reasoningId
+    let stepExitIds = [reasoningId]
     const hasText = step.text.trim().length > 0
     if (hasText) {
       const textId = `step-${step.step}-text`
@@ -114,9 +114,9 @@ export function buildFullGraph(turn: TraceTurnState): TraceGraph {
         data: { kind: 'text', text: step.text },
         position: { x: 0, y: 0 },
       })
-      stepExit = textId
+      stepExitIds = [textId]
     } else if (toolCallIds.length > 0) {
-      stepExit = toolCallIds[toolCallIds.length - 1].resultId
+      stepExitIds = toolCallIds.map(({ resultId }) => resultId)
     }
 
     if (toolCallIds.length > 0) {
@@ -126,18 +126,25 @@ export function buildFullGraph(turn: TraceTurnState): TraceGraph {
       })
       if (hasText) {
         toolCallIds.forEach(({ resultId }) => {
-          stepEdges.push({ id: `e-${resultId}-${stepExit}`, source: resultId, target: stepExit })
+          stepEdges.push({ id: `e-${resultId}-${stepExitIds[0]}`, source: resultId, target: stepExitIds[0] })
         })
       }
     } else if (hasText) {
-      stepEdges.push({ id: `e-${reasoningId}-${stepExit}`, source: reasoningId, target: stepExit })
+      stepEdges.push({ id: `e-${reasoningId}-${stepExitIds[0]}`, source: reasoningId, target: stepExitIds[0] })
     }
 
-    stepEdges.unshift({ id: `e-${prevLastId}-${stepEntry}`, source: prevLastId, target: stepEntry, animated: step.status === 'running' })
+    stepEdges.unshift(
+      ...previousExitIds.map(source => ({
+        id: `e-${source}-${stepEntry}`,
+        source,
+        target: stepEntry,
+        animated: step.status === 'running',
+      })),
+    )
 
     nodes.push(...stepNodes)
     edges.push(...stepEdges)
-    prevLastId = stepExit
+    previousExitIds = stepExitIds
   })
 
   return { nodes, edges }
